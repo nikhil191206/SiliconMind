@@ -77,7 +77,12 @@ def parse_yosys_json(
     """
     if isinstance(yosys_json_input, (str, Path)):
         path_obj = Path(yosys_json_input)
-        if path_obj.is_file():
+        try:
+            is_existing_file = path_obj.is_file()
+        except OSError:
+            # A long JSON string is not a valid file name (ENAMETOOLONG on macOS/Linux).
+            is_existing_file = False
+        if is_existing_file:
             with open(path_obj, "r", encoding="utf-8") as f:
                 data = json.load(f)
         else:
