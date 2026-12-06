@@ -90,3 +90,37 @@ def test_lefdef_parser_raises_on_missing_macro_reference(tmp_path):
     )
     with pytest.raises(ValueError, match="UNDEFINED_MACRO"):
         lefdef_to_circuit_graph(lef, def_file)
+
+
+def _toy_def(tmp_path, components_block: str, count: int, name: str = "toy.def"):
+    text = (
+        "VERSION 5.6 ;\nDESIGN toy ;\nUNITS DISTANCE MICRONS 100 ;\n"
+        "DIEAREA ( 0 0 ) ( 1000 1000 ) ;\n"
+        f"COMPONENTS {count} ;\n{components_block}\nEND COMPONENTS\nNETS 0 ;\nEND NETS\nEND DESIGN\n"
+    )
+    path = tmp_path / name
+    path.write_text(text)
+    return path
+
+
+def test_all_cells_placed_at_origin_is_not_a_real_reference_placement(tmp_path):
+    """Regression test for the real ISPD02 finding: every std cell is `PLACED ( 0 0 )`."""
+    from modules.intake.parsers.lefdef_parser import def_has_real_reference_placement
+
+    comps = "\n".join(f"  - c{i} MAS1 + PLACED ( 0 0 ) N ;" for i in range(50))
+    pins = "\n".join(f"  - p{i} MAS0 + FIXED ( {i * 10} 100 ) N ;" for i in range(5))
+    assert def_has_real_reference_placement(_toy_def(tmp_path, pins + "\n" + comps, 55)) is False
+
+
+def test_spread_out_placed_cells_are_a_real_reference_placement(tmp_path):
+    from modules.intake.parsers.lefdef_parser import def_has_real_reference_placement
+
+    comps = "\n".join(f"  - c{i} MAS1 + PLACED ( {i * 7} {i * 3} ) N ;" for i in range(50))
+    assert def_has_real_reference_placement(_toy_def(tmp_path, comps, 50)) is True
+
+
+def test_real_ispd02_ibm01_reference_def_is_rejected_because_cells_are_all_at_origin():
+    """The real finding that motivated the stricter guard: ibm01's DEF has 12,506 cells at (0, 0)."""
+    from modules.intake.parsers.lefdef_parser import def_has_real_reference_placement
+
+    assert def_has_real_reference_placement(IBM01_DEF) is False

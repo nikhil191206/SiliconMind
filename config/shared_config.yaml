@@ -5,6 +5,9 @@ seeds:
   # Fixed project-wide random seeds (TECHNICAL.md Section 1.9.5). Never change
   # these once experiments start — changing them invalidates prior comparisons.
   project_seeds: [0, 1, 2, 3, 4]
+  # Decision D12 (2026-12): headline comparisons (final model vs DREAMPlace vs RL) are also run on these
+  # extra seeds for tighter confidence. project_seeds above remain the fixed minimum set and are never changed.
+  extended_seeds: [5, 6, 7, 8, 9]
 
 paths:
   # Exact folder names per TECHNICAL.md Section 1.16.

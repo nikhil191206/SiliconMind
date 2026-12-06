@@ -21,7 +21,7 @@ import torch
 from modules.encoders.de_hnn import DEHNNEncoder, DEHNNModel
 from modules.generator.flow_matching import FlowMatchingGenerationStrategy
 from modules.generator.generator import PlacementGenerator
-from modules.generator.network import PlacementBackbone
+from modules.generator.network_sparse import build_backbone
 
 
 class GeneratorCheckpointNotFoundError(FileNotFoundError):
@@ -49,7 +49,8 @@ def load_trained_pipeline(checkpoint_path: Path, device: str = "cpu") -> Tuple[D
     encoder_model.eval()
     encoder = DEHNNEncoder(model=encoder_model)
 
-    backbone = PlacementBackbone()
+    # Checkpoints written before the sparse backbone existed have no 'backbone_type' and were dense.
+    backbone = build_backbone(ckpt.get("backbone_type", "dense"), **ckpt.get("backbone_config", {}))
     backbone.load_state_dict(ckpt["backbone_state_dict"])
     backbone.eval()
     strategy = FlowMatchingGenerationStrategy(backbone=backbone)
@@ -61,6 +62,8 @@ def load_trained_pipeline(checkpoint_path: Path, device: str = "cpu") -> Tuple[D
         "epochs_target": ckpt.get("epochs_target"),
         "train_loss": ckpt.get("train_loss"),
         "seed": ckpt.get("seed"),
+        "backbone_type": ckpt.get("backbone_type", "dense"),
+        "target_source": ckpt.get("target_source", "unknown (pre-D14 checkpoint)"),
     }
     return encoder, generator, metadata
 

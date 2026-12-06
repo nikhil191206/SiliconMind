@@ -63,7 +63,7 @@ def run_dreamplace_baseline(graph: CircuitGraph, work_dir: Optional[Path] = None
             raise dreamplace_runner.DreamplaceRunError(
                 f"DREAMPlace baseline run failed (exit {result.returncode}):\n{result.stderr}"
             )
-        output_pl = work_dir / f"{graph.design_name}.pl"
+        output_pl = dreamplace_runner.dreamplace_output_pl(work_dir, graph.design_name)
         placement = bookshelf_io.read_bookshelf_placement(
             output_pl, design_name=graph.design_name, model_variant="dreamplace_baseline", seed=0
         )
