@@ -147,3 +147,34 @@ needs to share.
   that don't ship their own row file; the real ISPD-format benchmarks come
   with authentic `.scl` files that should be used directly instead once
   Person A/D's parser has access to them.
+
+## 4. Result aggregation, drift and generalization harnesses (S1.4, S1.2, S1.3)
+
+### 4.1 Result records and the aggregator
+
+`modules/evaluation/records.py` reads and writes the parent.md 4.9 result records (`experiments/results/<experiment_name>/result_<design_name>_seed<seed>.json`). `modules/evaluation/aggregate.py` turns a results folder into tables:
+
+```
+python -m modules.evaluation.aggregate --results experiments/results --out experiments/results/_tables \
+    --compare gen_dehnn:dreamplace --compare gen_dehnn:rl_maskableppo --metric hpwl
+```
+
+A record is left out of every table, and listed with its reason in `_tables/excluded.csv`, when any of these holds: `verification_status` is not `verified`; `legality_violations` is not 0 or missing; the metric is missing; the file is unreadable or has invalid fields; the seed is outside `seeds.project_seeds` plus `seeds.extended_seeds`; or the same (method, design, seed) appears more than once (every copy is excluded, because there is no way to know which is right). Nothing is deleted from disk.
+
+Cells are mean and standard deviation over seeds, and a cell with fewer than 5 verified seeds prints `n<5`. Comparisons pair on (design, seed), as decision D12 says, and use the Wilcoxon signed-rank test by default. A method is called better only if p is below 0.05 and there are at least 6 pairs. Five pairs can never reach that (the smallest possible p is 0.0625), and the aggregator says so in the table instead of printing a verdict. A comparison also carries a flag for whether it has the 20 pairs D12 asks for headline claims. `--metric` accepts the three required metrics and the extra metrics that harnesses add (`drift_cumulative`, `drift_step_raw_mean`, `drift_step_legalized_mean`). `seeds.extended_seeds: [5, 6, 7, 8, 9]` was added to `config/shared_config.yaml` for the 10-seed headline runs; it is added to the project seeds and never replaces them.
+
+Review needed: `config/shared_config.yaml` is shared, so the extended seeds line needs a cross-review.
+
+### 4.2 Drift (`experiments/eval_drift.py`)
+
+Measures how many nodes an edit did not touch but still moved. Definitions are in the module docstring and are fixed: a node moved if its die-normalized displacement is above 0.01, drift is the fraction of never-touched nodes that moved, it is measured on the raw generator output and again after legalization, and the headline is cumulative drift over a sequence of edits (single-step drift can hide slow creep; the test suite has a case that shows this). A second arm, `no_freeze`, runs the same edits and the same guidance without the frozen placements, which shows what the freeze mechanism buys.
+
+If a frozen node differs at all (exact comparison) between the generator's input and its raw output in the freeze arm, that is a generator bug under TECHNICAL.md section 7, not drift. The record is written for audit with a status starting `invalid:`, and the aggregator excludes it. The two arms write to separate experiment folders because a result file name has only design and seed in it.
+
+Not yet run on real data. It needs a checkpoint from `experiments/train_generator.py`, the cached graphs, and DREAMPlace and OpenROAD for the legalized numbers. Without the external tools the records come out as `unavailable:` and only the raw (before legalization) drift is stored.
+
+### 4.3 Generalization (`experiments/eval_generalization.py`)
+
+Runs one checkpoint on chips it trained on and on `dataset_split.test_chips`. It raises `LeakageError` before running anything if the checkpoint's recorded `train_designs` is missing, or contains a test chip or `ariane`. The gap is computed on hpwl divided by the HPWL of the design's real reference placement, because raw HPWL differs by orders of magnitude between chips. Only the ISPD02 designs have a real reference placement in the cache, so the ratio is empty (and the design is left out of the gap) for the others. The interval resamples designs, not seeds. The paired test is by seed only, since train and test chips are different chips, and with fewer than 6 seeds it is reported as underpowered. Zero-shot inference time (encode plus generate, no legalization) is stored per run and summarized by design size.
+
+The current checkpoint trains on `ibm01` to `ibm12` only, so `ibm13` to `ibm16` are config train chips this checkpoint never saw. They are labelled `supplementary` and kept out of the gap.
