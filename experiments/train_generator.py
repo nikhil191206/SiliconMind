@@ -67,6 +67,13 @@ RESULTS_ROOT = REPO_ROOT / "experiments" / "results"
 CONFIGS_ROOT = REPO_ROOT / "experiments" / "configs"
 GRAPH_SOURCES = ["ispd02", "ispd2015", "ariane_circuit_training"]
 
+# The designs this script may train on: config dataset_split.train_chips (a run uses those that have a validated
+# DREAMPlace target; held-out test_chips and macro_designs are refused in main()). Exposed for the leakage check in
+# experiments/eval_generalization.py.
+TRAIN_DESIGNS = list(
+    yaml.safe_load(open(REPO_ROOT / "config" / "shared_config.yaml", encoding="utf-8"))["dataset_split"]["train_chips"]
+)
+
 
 class InvalidTargetError(ValueError):
     """A placement file is not a valid real training target. Never worked around - the run refuses."""
