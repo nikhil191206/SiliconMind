@@ -5,6 +5,7 @@ Runs Yosys synthesis on Verilog RTL to produce standard Netlist JSON,
 and parses it into Section 3.1's CircuitGraph schema.
 """
 
+import errno
 import json
 import os
 import shutil
@@ -75,20 +76,28 @@ def parse_yosys_json(
     Returns:
         Schema-valid CircuitGraph object.
     """
-    if isinstance(yosys_json_input, (str, Path)):
+    if isinstance(yosys_json_input, dict):
+        data = yosys_json_input
+    elif isinstance(yosys_json_input, str) and yosys_json_input.lstrip().startswith(("{", "[")):
+        # Inline JSON text. Never treated as a path, so a long netlist string does not reach the filesystem.
+        data = json.loads(yosys_json_input)
+    else:
         path_obj = Path(yosys_json_input)
         try:
-            is_existing_file = path_obj.is_file()
-        except OSError:
-            # A long JSON string is not a valid file name (ENAMETOOLONG on macOS/Linux).
-            is_existing_file = False
-        if is_existing_file:
+            is_file = path_obj.is_file()
+        except OSError as exc:
+            # Only "name too long" means the string cannot be a path. Any other OSError (permissions, I/O)
+            # is a real file-access problem and is raised unchanged.
+            if exc.errno != errno.ENAMETOOLONG:
+                raise
+            is_file = False
+        if is_file:
             with open(path_obj, "r", encoding="utf-8") as f:
                 data = json.load(f)
+        elif isinstance(yosys_json_input, Path):
+            raise FileNotFoundError(f"Yosys JSON file not found: {yosys_json_input}")
         else:
-            data = json.loads(str(yosys_json_input))
-    else:
-        data = yosys_json_input
+            data = json.loads(yosys_json_input)
 
     modules = data.get("modules", {})
     if not modules:
