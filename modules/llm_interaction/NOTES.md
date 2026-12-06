@@ -89,3 +89,56 @@ temperature=0 — this is the live model's own judgment call, not a parsing
 bug, and the tests are written to check structural correctness (a real,
 valid bounding box) rather than pin down the model's exact phrasing
 preference.
+
+## Parser evaluation, prompt grounding and model selection (S1.1, S1.6)
+
+### What was added
+
+- `data/labeled/constraint_pairs_dev.jsonl` (40 rows) and `constraint_pairs_test.jsonl` (100 rows). The test file is frozen: its sha256 is in `constraint_pairs_test.sha256`, and `data/labeled/README.md` documents the format, the labelling conventions and the freeze rule. Do not edit the test file after the freeze. Prompt and model decisions are made on the dev set only.
+- `experiments/eval_constraint_parser.py` scores a parser path against a labeled split: constraint type (micro and macro F1, per class), affected nodes (precision, recall, exact match), reference match (regions count as correct at IoU 0.5 or more), strength, clarification precision and recall, and how well confidence separates correct from incorrect parses. Intervals are 95% percentile bootstraps over examples, resampled jointly across repeats.
+- `parse_constraint_traced` returns a `ParseOutcome` that records which path answered (`llm` or `heuristic`), the model, the prompt version, the latency and token counts, and any LLM error. `parse_constraint` keeps its old signature. The evaluation harness runs the LLM path with `allow_heuristic_fallback=False`, so a failed LLM call is counted as a failure and never replaced by a heuristic answer. Heuristic and LLM numbers are never mixed in one result file.
+- Prompt v0 is the original prompt (first 20 nodes). Prompt v1 adds grounding: nodes named in the request, macros, extremes, the largest nodes, a summary with the valid id range, the region conventions and rules for when to answer UNCLEAR. `_enforce_valid_references` is a deterministic guard that turns an out-of-range node id, an unknown net id, an empty affected list or a self-reference into UNCLEAR with confidence 0.3 or less. Select the version with `--prompt-version` or `CONSTRAINT_PROMPT_VERSION`.
+- The model is chosen by the `LLM_MODEL` environment variable (shared/llm_client.py: explicit argument, then `LLM_MODEL`, then the provider default). No code change is needed to switch.
+
+### Running the evaluation
+
+```
+python -m data.processed.build_cache                       # real graphs, once
+python -m experiments.eval_constraint_parser --split dev --path llm --validate-against-cache
+python -m experiments.eval_constraint_parser --split dev --path heuristic
+python -m experiments.eval_constraint_parser --split dev --path llm --prompt-version v0
+python -m experiments.eval_constraint_parser --split dev --path llm --prompt-version v1
+python -m experiments.compare_llm_models --list-models
+python -m experiments.compare_llm_models --models <id> <id> --price <id>=<in>,<out>
+```
+
+The test split runs only with `--final`, and only after the freeze tag `llm-freeze-v1` exists. Run it once, with the chosen model and prompt, and report that run.
+
+### Limits to keep in mind
+
+- No LLM numbers are recorded here yet. The harness and the sandbox heuristic run were tested without an API key. The heuristic numbers measured on stand-in graphs (1000 by 1000 die, grid placement) are not results; re-run on the real cached graphs before quoting anything.
+- Labels use node ids only (including `o<id>` names), never node names or size ranks. Regions are die fractions with the origin at the bottom left. These conventions were chosen when the set was written and are documented in `data/labeled/README.md`; a reviewer who disagrees with one should say so before the freeze.
+- The node-count bounds used for the `ibm01`, `ibm02` and `ariane` rows were assumed when the set was written. `--validate-against-cache` checks every id against the real graphs and must pass before the freeze.
+- 100 test rows give wide intervals on per-class numbers (12 to 16 rows per type). Report the intervals.
+
+### Model selection record
+
+Fill this in after running `experiments/compare_llm_models.py` on the dev set. The script does not choose a model; this section is where a person records the choice and the reason. Leave a field empty until it is known.
+
+| Field | Value |
+|---|---|
+| Date of comparison | |
+| Provider and the live model list used | |
+| Dev set sha256 | |
+| Prompt version | |
+| Repeats per model | |
+| Models compared | |
+| Prices used (USD per 1M tokens, source and date) | |
+| Fully correct, clarification precision and recall, latency, cost per 100 requests (one line per model, or link `model_comparison.md`) | |
+| Chosen model | |
+| Reason | |
+| Models rejected and why | |
+| Who approved | |
+| `LLM_MODEL` value set in `.env` | |
+
+After the choice is recorded, run the frozen test set once with `--final` for that model and prompt and add the file name here.

@@ -33,18 +33,23 @@ class ResolvedLLMClient:
     provider: str
 
 
-def resolve_llm_client(api_key: Optional[str] = None) -> ResolvedLLMClient:
+def resolve_llm_client(api_key: Optional[str] = None, model: Optional[str] = None) -> ResolvedLLMClient:
+    """Model id precedence: explicit `model` argument, then the LLM_MODEL environment variable, then the
+    provider default pinned above (GROQ_MODEL / OPENAI_MODEL). Selection among candidates is done on the dev set
+    by experiments/compare_llm_models.py (sachi.md S1.6); the winner is recorded in modules/llm_interaction/NOTES.md."""
     import openai
+
+    chosen_model = model or os.environ.get("LLM_MODEL") or None
 
     groq_key = api_key if _looks_like_groq_key(api_key) else os.environ.get("GROQ_API_KEY")
     if groq_key:
         return ResolvedLLMClient(
-            client=openai.OpenAI(api_key=groq_key, base_url=GROQ_BASE_URL), model=GROQ_MODEL, provider="groq"
+            client=openai.OpenAI(api_key=groq_key, base_url=GROQ_BASE_URL), model=chosen_model or GROQ_MODEL, provider="groq"
         )
 
     openai_key = api_key or os.environ.get("OPENAI_API_KEY") or os.environ.get("LLM_API_KEY")
     if openai_key:
-        return ResolvedLLMClient(client=openai.OpenAI(api_key=openai_key), model=OPENAI_MODEL, provider="openai")
+        return ResolvedLLMClient(client=openai.OpenAI(api_key=openai_key), model=chosen_model or OPENAI_MODEL, provider="openai")
 
     raise NoLLMCredentialsError(
         "No LLM credentials found — set GROQ_API_KEY or OPENAI_API_KEY/LLM_API_KEY in the environment "
