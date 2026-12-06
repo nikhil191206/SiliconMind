@@ -14,7 +14,7 @@ optional.
 """
 
 from pathlib import Path
-from typing import Optional, Tuple
+from typing import Any, Callable, Dict, Optional, Tuple
 
 import torch
 
@@ -31,23 +31,69 @@ class GeneratorCheckpointNotFoundError(FileNotFoundError):
     an untrained network and calling it a real result."""
 
 
-def load_trained_pipeline(checkpoint_path: Path, device: str = "cpu") -> Tuple[DEHNNEncoder, PlacementGenerator, dict]:
+class UnsupportedEncoderTypeError(ValueError):
+    """The checkpoint names an encoder this code has no loader for. Raised instead of guessing, because loading
+    one encoder's weights into another architecture either fails late with a confusing shape error or, worse,
+    loads without complaint and produces meaningless embeddings."""
+
+
+# encoder_type string stored in the checkpoint -> function(checkpoint dict) returning the encoder object.
+# A new encoder (GCN, GAT, DeepGate4, hybrid) registers itself here; nothing else in this file or in the backend
+# changes. The training script must write the same string under the "encoder_type" key.
+ENCODER_LOADERS: Dict[str, Callable[[dict], Any]] = {}
+
+# Checkpoints written before "encoder_type" was stored were all produced with DE-HNN, the only encoder
+# experiments/train_generator.py could train at the time, so a missing key means this and nothing else.
+LEGACY_ENCODER_TYPE = "DEHNNEncoder"
+
+
+def register_encoder_loader(encoder_type: str) -> Callable[[Callable[[dict], Any]], Callable[[dict], Any]]:
+    def decorator(fn: Callable[[dict], Any]) -> Callable[[dict], Any]:
+        if encoder_type in ENCODER_LOADERS:
+            raise ValueError(f"an encoder loader for {encoder_type!r} is already registered")
+        ENCODER_LOADERS[encoder_type] = fn
+        return fn
+
+    return decorator
+
+
+@register_encoder_loader("DEHNNEncoder")
+def _load_dehnn_encoder(ckpt: dict) -> DEHNNEncoder:
+    encoder_model = DEHNNModel()
+    encoder_model.load_state_dict(ckpt["encoder_state_dict"])
+    encoder_model.eval()
+    return DEHNNEncoder(model=encoder_model)
+
+
+def checkpoint_encoder_type(ckpt: dict) -> str:
+    return ckpt.get("encoder_type") or LEGACY_ENCODER_TYPE
+
+
+def load_trained_pipeline(checkpoint_path: Path, device: str = "cpu") -> Tuple[Any, PlacementGenerator, dict]:
     """Returns (encoder, generator, checkpoint_metadata). Both models are
     loaded in eval mode -- generator training's own loop switches the
     backbone back to .train() each epoch, but a checkpoint consumed here is
     for inference, and PlacementGenerator's own sample() path already calls
     .eval() internally regardless (flow_matching.py), so this is
-    belt-and-suspenders, not load-bearing."""
+    belt-and-suspenders, not load-bearing.
+
+    The encoder class is chosen from the checkpoint's own "encoder_type" through ENCODER_LOADERS. An encoder type
+    with no registered loader raises UnsupportedEncoderTypeError naming the supported ones."""
     if not checkpoint_path.exists():
         raise GeneratorCheckpointNotFoundError(
             f"no trained generator checkpoint at {checkpoint_path} -- run experiments/train_generator.py first"
         )
     ckpt = torch.load(checkpoint_path, map_location=device)
 
-    encoder_model = DEHNNModel()
-    encoder_model.load_state_dict(ckpt["encoder_state_dict"])
-    encoder_model.eval()
-    encoder = DEHNNEncoder(model=encoder_model)
+    encoder_type = checkpoint_encoder_type(ckpt)
+    loader = ENCODER_LOADERS.get(encoder_type)
+    if loader is None:
+        raise UnsupportedEncoderTypeError(
+            f"checkpoint {checkpoint_path} was trained with encoder_type {encoder_type!r}, which this build cannot "
+            f"load. Supported: {sorted(ENCODER_LOADERS)}. Register a loader with "
+            "modules.generator.checkpoint_io.register_encoder_loader."
+        )
+    encoder = loader(ckpt)
 
     backbone = PlacementBackbone()
     backbone.load_state_dict(ckpt["backbone_state_dict"])
@@ -56,6 +102,7 @@ def load_trained_pipeline(checkpoint_path: Path, device: str = "cpu") -> Tuple[D
     generator = PlacementGenerator(strategy=strategy)
 
     metadata = {
+        "encoder_type": encoder_type,
         "train_designs": ckpt.get("train_designs"),
         "epochs_completed": ckpt.get("epochs_completed"),
         "epochs_target": ckpt.get("epochs_target"),
@@ -65,7 +112,7 @@ def load_trained_pipeline(checkpoint_path: Path, device: str = "cpu") -> Tuple[D
     return encoder, generator, metadata
 
 
-def try_load_trained_pipeline(checkpoint_path: Path, device: str = "cpu") -> Optional[Tuple[DEHNNEncoder, PlacementGenerator, dict]]:
+def try_load_trained_pipeline(checkpoint_path: Path, device: str = "cpu") -> Optional[Tuple[Any, PlacementGenerator, dict]]:
     """Same as load_trained_pipeline, but returns None instead of raising
     when the checkpoint doesn't exist -- for the backend's real, honest
     startup fallback path (serve from an untrained network AND say so via

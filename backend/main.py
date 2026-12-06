@@ -17,29 +17,40 @@ final, which is exactly the failure mode Section 1.8 exists to prevent. A
 caller can and should tell the difference by checking `verification_status`.
 """
 
+import re
 import tempfile
 from pathlib import Path
 from typing import Optional, Tuple
 
 from fastapi import FastAPI, HTTPException, status
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse, PlainTextResponse
 from pydantic import BaseModel
 
 from modules.encoders.de_hnn import DEHNNEncoder
-from modules.evaluation.dreamplace_runner import DreamplaceNotInstalledError, DreamplaceRunError
+from modules.evaluation import def_io
+from modules.evaluation.dreamplace_runner import DreamplaceNotInstalledError, DreamplaceRunError, find_dreamplace_placer
 from modules.evaluation.legalizer import legalize_and_score
-from modules.evaluation.openroad_runner import OpenroadNotInstalledError, OpenroadRunError
-from modules.generator.checkpoint_io import try_load_trained_pipeline
+from modules.evaluation.openroad_runner import OpenroadNotInstalledError, OpenroadRunError, find_openroad_binary
+from modules.generator.checkpoint_io import UnsupportedEncoderTypeError, try_load_trained_pipeline
 from modules.generator.freeze import ConstraintRequiresClarificationError, constraint_to_generation_inputs
-from modules.generator.generator import GenerationProducedInvalidCoordinatesError, PlacementGenerator
+from modules.generator.generator import MODEL_VARIANT, GenerationProducedInvalidCoordinatesError, PlacementGenerator
 from modules.generator.types import GuidanceConfig
-from modules.intake.llm_rtl import LLMConfigurationError, synthesize_from_description
-from modules.intake.yosys_synthesis import YosysNotInstalledError, YosysSynthesisError, parse_yosys_json, run_yosys_synthesis
-from modules.llm_interaction.constraint_parser import parse_constraint
+from modules.intake.llm_rtl import _FALLBACK_TEMPLATES, LLMConfigurationError, synthesize_from_description
+from modules.intake.yosys_synthesis import (
+    YosysNotInstalledError,
+    YosysSynthesisError,
+    find_yosys_executable,
+    parse_yosys_json,
+    run_yosys_synthesis,
+)
+from modules.llm_interaction.constraint_parser import parse_constraint_traced
+from modules.llm_interaction.error_explainer import explain_yosys_error
 from modules.llm_interaction.diff_report import format_diff_summary, generate_diff_report
 from shared.schemas.circuit_graph import CircuitGraph
 from shared.schemas.constraint import ConstraintObject
 from shared.schemas.diff_report import DiffReport
+from shared.metrics.legality import compute_legality_violations
 from shared.schemas.metrics import MetricsObject
 from shared.schemas.placement import PlacementJSON
 
@@ -62,7 +73,13 @@ _VERIFICATION_UNAVAILABLE_ERRORS = (
 _TRAINED_CHECKPOINT_PATH = (
     Path(__file__).resolve().parent.parent / "experiments" / "results" / "train_generator_dehnn_flowmatching_seed0" / "checkpoint.pt"
 )
-_loaded = try_load_trained_pipeline(_TRAINED_CHECKPOINT_PATH)
+# A checkpoint that exists but names an encoder this build cannot load is NOT the same as "no checkpoint yet": the
+# reason is kept and reported by /health, never swallowed.
+_checkpoint_error: Optional[str] = None
+try:
+    _loaded = try_load_trained_pipeline(_TRAINED_CHECKPOINT_PATH)
+except UnsupportedEncoderTypeError as _exc:
+    _loaded, _checkpoint_error = None, str(_exc)
 if _loaded is not None:
     _shared_encoder, _shared_generator, _checkpoint_metadata = _loaded
 else:
@@ -78,7 +95,8 @@ else:
 import torch as _torch  # noqa: E402
 
 _INFERENCE_DEVICE = "cuda" if _torch.cuda.is_available() else "cpu"
-_shared_encoder.model.to(_INFERENCE_DEVICE)
+if hasattr(_shared_encoder, "model"):  # an encoder registered later may not expose .model
+    _shared_encoder.model.to(_INFERENCE_DEVICE)
 _shared_generator.strategy.backbone.to(_INFERENCE_DEVICE)
 
 
@@ -131,6 +149,9 @@ class DraftRTLRequest(BaseModel):
 
 class DraftRTLResponse(BaseModel):
     rtl_code: str
+    # additive: "llm" for a model-written draft, "offline_template" for one of the built-in templates
+    rtl_source: str = "llm"
+    rtl_notice: Optional[str] = None
 
 
 class SynthesizeRTLRequest(BaseModel):
@@ -169,6 +190,15 @@ class EditPlacementResponse(BaseModel):
     verification_status: Optional[str] = None
     diff_report: Optional[DiffReport] = None
     diff_summary: Optional[str] = None
+    # additive: "llm" or "heuristic", so the UI can say which parser produced the constraint
+    parser_path: Optional[str] = None
+    # additive: set when an LLM call was attempted and failed, so a heuristic answer is never shown as if the LLM ran
+    parser_llm_error: Optional[str] = None
+
+
+class ExportDefRequest(BaseModel):
+    graph: CircuitGraph
+    placement: PlacementJSON
 
 
 class DiffRequest(BaseModel):
@@ -179,26 +209,83 @@ class DiffRequest(BaseModel):
     metrics_after: Optional[MetricsObject] = None
 
 
+def _tool_status(finder) -> dict:
+    """{"available": bool, "path": str | None, "reason": str | None} without running the tool."""
+    try:
+        found = finder()
+        return {"available": True, "path": str(found), "reason": None}
+    except Exception as exc:  # noqa: BLE001 - every finder reports "not installed" with its own exception type
+        return {"available": False, "path": None, "reason": str(exc)}
+
+
+def _llm_status() -> dict:
+    """Whether credentials resolve, and which provider and model they would use. No network call is made."""
+    from shared.llm_client import NoLLMCredentialsError, resolve_llm_client
+
+    try:
+        resolved = resolve_llm_client()
+        return {"configured": True, "provider": resolved.provider, "model": resolved.model}
+    except NoLLMCredentialsError:
+        return {"configured": False, "provider": None, "model": None}
+    except Exception as exc:  # noqa: BLE001
+        return {"configured": False, "provider": None, "model": None, "error": f"{type(exc).__name__}: {exc}"}
+
+
 @app.get("/health")
 def health_check():
+    meta = _checkpoint_metadata or {}
     return {
+        # existing keys, unchanged
         "status": "ok",
         "app": "SiliconMind Placement Backend",
         "generator_checkpoint_loaded": _checkpoint_metadata is not None,
         "generator_checkpoint_metadata": _checkpoint_metadata,
+        # additive keys
+        "generator_checkpoint_path": str(_TRAINED_CHECKPOINT_PATH) if _checkpoint_metadata is not None else None,
+        "generator_checkpoint_error": _checkpoint_error,
+        "epochs_completed": meta.get("epochs_completed"),
+        "encoder_type": meta.get("encoder_type") if _checkpoint_metadata is not None else type(_shared_encoder).__name__,
+        "weights": "trained_checkpoint" if _checkpoint_metadata is not None else "untrained",
+        "model_variant": MODEL_VARIANT,
+        "device": _INFERENCE_DEVICE,
+        "tools": {
+            "yosys": _tool_status(find_yosys_executable),
+            "dreamplace": _tool_status(find_dreamplace_placer),
+            "openroad": _tool_status(find_openroad_binary),
+        },
+        "llm": _llm_status(),
     }
+
+
+_LLM_FAILURE_PREFIX = "LLM RTL generation failed"
+_TEMPLATE_NOTICE = (
+    "This RTL is one of the built-in offline templates, not code written by the language model for your description. "
+    "Review it before using it. Reasons this happens: no LLM credentials are configured, or the model could not be reached."
+)
 
 
 @app.post("/api/intake/draft-rtl", response_model=DraftRTLResponse)
 def draft_rtl(req: DraftRTLRequest):
-    """Drafts synthesizable Verilog RTL from natural-language design description."""
+    """Drafts synthesizable Verilog RTL from natural-language design description.
+
+    The response says where the RTL came from (`rtl_source`). If the language model is configured but unreachable and
+    no built-in template matches, the call fails with 503 and `error_code` "llm_unreachable" instead of returning
+    nothing useful or a made-up draft."""
     try:
         rtl = synthesize_from_description(req.description, template=req.template, api_key=req.api_key)
-        return DraftRTLResponse(rtl_code=rtl)
     except LLMConfigurationError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
     except Exception as exc:
+        if str(exc).startswith(_LLM_FAILURE_PREFIX):
+            return JSONResponse(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                content={"detail": str(exc), "error_code": "llm_unreachable",
+                         "hint": "Check the network and the API key, then try again, or pick one of the offline templates."},
+            )
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(exc))
+    if rtl in _FALLBACK_TEMPLATES.values():
+        return DraftRTLResponse(rtl_code=rtl, rtl_source="offline_template", rtl_notice=_TEMPLATE_NOTICE)
+    return DraftRTLResponse(rtl_code=rtl)
 
 
 @app.post("/api/intake/synthesize", response_model=CircuitGraph)
@@ -229,7 +316,22 @@ def synthesize_rtl(req: SynthesizeRTLRequest):
     except YosysNotInstalledError as exc:
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc))
     except YosysSynthesisError as exc:
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc))
+        # `detail` stays the raw Yosys message exactly as before; the explanation and retry block are additive.
+        explanation = explain_yosys_error(str(exc), req.rtl_code)
+        return JSONResponse(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            content={
+                "detail": str(exc),
+                "error_code": "yosys_synthesis_failed",
+                "explanation": explanation.text,
+                "explanation_source": explanation.source,
+                "explanation_unavailable_reason": explanation.reason,
+                "retry": {
+                    "allowed": True,
+                    "how": "Edit the description or the RTL and submit it again. Nothing was replaced for you.",
+                },
+            },
+        )
     finally:
         if temp_file and Path(temp_file.name).exists():
             Path(temp_file.name).unlink()
@@ -255,7 +357,8 @@ def generate_placement(req: GeneratePlacementRequest):
 @app.post("/api/placement/edit", response_model=EditPlacementResponse)
 def edit_placement(req: EditPlacementRequest):
     """Processes natural-language edit instruction, parses constraint, regenerates affected region, and returns diff report."""
-    constraint = parse_constraint(req.instruction, req.previous_placement, graph=req.graph, api_key=req.api_key)
+    outcome = parse_constraint_traced(req.instruction, req.previous_placement, graph=req.graph, api_key=req.api_key)
+    constraint, parser_path = outcome.constraint, outcome.path
 
     if constraint.requires_clarification():
         return EditPlacementResponse(
@@ -265,6 +368,8 @@ def edit_placement(req: EditPlacementRequest):
                 "Please specify target macro names or direction explicitly (e.g. 'Move SRAM_0 away from left edge')."
             ),
             constraint=constraint,
+            parser_path=parser_path,
+            parser_llm_error=outcome.llm_error,
         )
 
     try:
@@ -316,6 +421,8 @@ def edit_placement(req: EditPlacementRequest):
             verification_status=verification_status,
             diff_report=diff,
             diff_summary=summary,
+            parser_path=parser_path,
+            parser_llm_error=outcome.llm_error,
         )
 
     except ConstraintRequiresClarificationError as exc:
@@ -323,6 +430,8 @@ def edit_placement(req: EditPlacementRequest):
             requires_clarification=True,
             clarification_message=str(exc),
             constraint=constraint,
+            parser_path=parser_path,
+            parser_llm_error=outcome.llm_error,
         )
     except GenerationProducedInvalidCoordinatesError as exc:
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(exc))
@@ -340,3 +449,35 @@ def calculate_diff(req: DiffRequest):
         metrics_before=req.metrics_before,
         metrics_after=req.metrics_after,
     )
+
+
+_SAFE_FILENAME = re.compile(r"[^A-Za-z0-9._-]")
+
+
+@app.post("/api/placement/export-def", response_class=PlainTextResponse)
+def export_def(req: ExportDefRequest):
+    """Returns the placement as DEF text. Only a legalized, violation-free placement is exported: a DEF that looks
+    final but overlaps cells would be taken into a downstream tool as if it were real. Anything else is 409."""
+    if not req.placement.generation_metadata.is_legalized:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="placement is not legalized (is_legalized is false); run it through legalization before exporting",
+        )
+    try:
+        violations = compute_legality_violations(req.placement, req.graph)
+    except Exception as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=f"could not check legality: {exc}")
+    if violations != 0:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"placement still has {violations} legality violation(s); it is not exported",
+        )
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            # fixed temp name: the design name is user data and may contain path separators
+            path = def_io.write_def(req.graph, req.placement, Path(tmp) / "export.def")
+            text = path.read_text(encoding="utf-8")
+    except (ValueError, KeyError) as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=f"placement does not match graph: {exc}")
+    filename = _SAFE_FILENAME.sub("_", req.graph.design_name) or "design"
+    return PlainTextResponse(text, headers={"Content-Disposition": f'attachment; filename="{filename}.def"'})
