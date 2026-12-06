@@ -250,19 +250,34 @@ def lefdef_to_circuit_graph(lef_path: Union[Path, List[Path]], def_path: Path) -
     )
 
 
-def def_has_real_reference_placement(def_path: Path, min_placed_fraction: float = 0.99) -> bool:
-    """True if this DEF's own components are (almost) all real PLACED/FIXED
-    coordinates -- i.e. it's a genuine reference-placement benchmark (e.g.
-    ISPD02's ibm01-ibm18) rather than an unplaced/floorplan-only DEF (e.g.
-    ISPD2015's floorplan.def, which is mostly UNPLACED). Used to gate real
-    generator-training-target extraction so an unplaced DEF is never
-    mistaken for one, rather than silently extracting a near-empty or
-    all-zero placement."""
+def def_has_real_reference_placement(
+    def_path: Path, min_placed_fraction: float = 0.99, min_distinct_position_fraction: float = 0.5
+) -> bool:
+    """True only if this DEF carries a genuine reference placement of its
+    MOVABLE components: (almost) all of them are PLACED, AND those placed
+    positions are actually spread out.
+
+    The second condition exists because of a real, previously undetected
+    data finding (2026-12): ISPD02's ibm01-ibm18 DEFs mark every standard
+    cell `PLACED ( 0 0 )` (e.g. ibm01: 12,506 of 12,752 components at the
+    origin; only the FIXED I/O pins have real coordinates). Counting those
+    as "placed" made the old check return True and would have trained the
+    generator to put every cell at (0, 0). A component placed at the same
+    coordinates as most of its peers is not a reference placement, so the
+    distinct-position fraction among movable (non-FIXED) components must be
+    at least `min_distinct_position_fraction`. ISPD2015's floorplan.def is
+    still rejected by the placed-fraction test (mostly UNPLACED)."""
     parsed_def = parse_def(def_path)
     if not parsed_def.components:
         return False
     placed_fraction = sum(1 for c in parsed_def.components if c.is_placed) / len(parsed_def.components)
-    return placed_fraction >= min_placed_fraction
+    if placed_fraction < min_placed_fraction:
+        return False
+    movable = [c for c in parsed_def.components if c.is_placed and not c.is_fixed]
+    if not movable:
+        return False
+    distinct_positions = len({(round(c.x, 6), round(c.y, 6)) for c in movable})
+    return distinct_positions / len(movable) >= min_distinct_position_fraction
 
 
 def lefdef_to_real_placement(def_path: Path) -> PlacementJSON:

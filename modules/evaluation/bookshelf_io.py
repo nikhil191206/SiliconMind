@@ -22,6 +22,7 @@ exists only so mock/toy graphs can round-trip through DREAMPlace at all.
 """
 
 import math
+from collections import Counter
 from pathlib import Path
 
 from shared.schemas.circuit_graph import CircuitGraph, NodeType
@@ -61,9 +62,16 @@ def _write_nodes_file(graph: CircuitGraph, path: Path) -> None:
         f"NumTerminals : {num_terminals}",
         "",
     ]
+    row_h = round(_row_height(graph) * BOOKSHELF_SCALE)
     for node in graph.nodes:
         w = round(node.width * BOOKSHELF_SCALE)
         h = round(node.height * BOOKSHELF_SCALE)
+        if h < row_h:
+            # DREAMPlace's Abacus legalizer asserts every non-macro cell is exactly one row tall. Sub-row cells
+            # (ISPD02 pad-like cells, 0.01 x 0.01) are therefore exported one row tall with their real width.
+            # A placement legal at this inflated size is also legal at the true size (our legality metric uses
+            # true sizes), so this can only make DREAMPlace's result more conservative, never overlap-prone.
+            h = row_h
         lines.append(f"{_node_name(node.node_id)} {w} {h}")
     path.write_text("\n".join(lines) + "\n")
 
@@ -101,9 +109,19 @@ def _write_pl_file(graph: CircuitGraph, placement: PlacementJSON, path: Path) ->
     path.write_text("\n".join(lines) + "\n")
 
 
-def _write_scl_file(graph: CircuitGraph, path: Path) -> None:
+def _row_height(graph: CircuitGraph) -> float:
     std_cell_heights = [n.height for n in graph.nodes if n.type == NodeType.STD_CELL]
-    row_height = min(std_cell_heights) if std_cell_heights else graph.die.height
+    # Modal (most common) standard-cell height, NOT the minimum: ISPD02 netlists contain tiny pad-like cells
+    # (ibm01: 246 cells of height 0.01 vs 12,260 of 0.16); using the minimum made every real cell a 16-row
+    # "macro" for DREAMPlace and its macro legalizer never finished.
+    if std_cell_heights:
+        counts = Counter(round(h, 9) for h in std_cell_heights)
+        return max(counts.items(), key=lambda kv: (kv[1], kv[0]))[0]
+    return graph.die.height
+
+
+def _write_scl_file(graph: CircuitGraph, path: Path) -> None:
+    row_height = _row_height(graph)
     num_rows = max(1, math.floor(graph.die.height / row_height))
 
     scaled_row_height = round(row_height * BOOKSHELF_SCALE)

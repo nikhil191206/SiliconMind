@@ -53,7 +53,7 @@ def _run_dreamplace_legalization(graph: CircuitGraph, placement: PlacementJSON, 
         raise dreamplace_runner.DreamplaceRunError(
             f"DREAMPlace legalization failed (exit {result.returncode}):\n{result.stderr}"
         )
-    output_pl = work_dir / f"{graph.design_name}.pl"
+    output_pl = dreamplace_runner.dreamplace_output_pl(work_dir, graph.design_name)
     legalized = bookshelf_io.read_bookshelf_placement(
         output_pl,
         design_name=graph.design_name,

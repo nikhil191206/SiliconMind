@@ -135,3 +135,32 @@ update (§1.1 is ratified; the real count is 29/29, now including the NaN
 fix's tests and the `tests/integration/` cross-module passes). Not edited
 here since that doc also covers Persons A and C and isn't solely this
 module's file — flagging it for whoever owns updating it next.
+
+## 7. N0.2 — sub-quadratic backbone (2026-12), measured on the real target GPU
+
+`modules/generator/network_sparse.py::SparsePlacementBackbone` (windowed attention over a Morton/Z-order of the
+*current* coordinates + 128 learned inducing points for global mixing; same call signature as `PlacementBackbone`;
+`build_backbone("dense"|"sparse")`). 14 unit tests (`tests/unit/generator/test_sparse_backbone.py`), including the
+bit-identical freeze guarantee through the real flow-matching strategy.
+
+Measured (`python -m experiments.benchmark_backbone`, random inputs of the right shape = performance only, RTX 3050
+6.4 GB, torch 2.5.1+cu121, forward+backward, one chip per step; records in
+`experiments/results/backbone_scaling*/scaling.json`):
+
+| N (nodes) | dense (old) | sparse fp32 | sparse bf16 autocast |
+|---|---|---|---|
+| 12,752 (ibm01) | 2.62 s, 1.06 GB | 0.30 s, 1.47 GB | - |
+| 30,000 | 14.1 s, 2.41 GB | 0.85 s, 0.96 GB (checkpointed) | - |
+| 71,076 (ibm12) | 71 s, 5.5 GB (earlier measurement) | 1.99 s, 2.18 GB | - |
+| 150,000 | hangs (earlier) | 4.23 s, 4.52 GB | 2.03 s, 2.76 GB |
+| 183,484 (ibm16) | - | OOM | 2.50 s, 3.36 GB |
+| 250,000 | - | - | 3.39 s, 4.55 GB |
+| 500,000 | - | OOM | OOM |
+| 925,010 (superblue11_a) | - | OOM | not run (500k already OOM) |
+
+Conclusions (stated as measured, not hoped): speed is 9x (12.7k) to 21x (30k) better than dense and scales
+~linearly; memory is ~30 KB/node fp32 with sub-block checkpointing, ~18 KB/node with bf16. **This 6 GB GPU can train
+every ISPD02 chip (ibm01-ibm16, max 183,484 nodes) with bf16, but not 500k+ node chips; the ~10^6-node superblue
+chips need roughly 18-30 GB (extrapolated from the linear fit — measure on the rented GPU)**, which is exactly the
+rented-GPU plan (parent.md section 10.2). Remaining ideas if a bigger GPU is unavailable: node-chunked cross-attention,
+CPU-offloaded checkpoints, or optimizer-state sharding — none implemented.

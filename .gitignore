@@ -25,6 +25,12 @@ frontend/build/
 # Experiment outputs (checkpoints, large binaries — W&B run IDs/config stay, weights don't)
 experiments/results/*
 !experiments/results/.gitkeep
+# Small, human-auditable result records ARE tracked (handoff/parent.md section 4.9); weights/logs/tb stay ignored.
+!experiments/results/*/
+experiments/results/*/*
+!experiments/results/*/result_*.json
+!experiments/results/_tables/
+!experiments/results/_tables/*
 *.pt
 *.pth
 *.ckpt

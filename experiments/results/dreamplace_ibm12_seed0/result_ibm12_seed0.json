@@ -1,0 +1,21 @@
+{
+  "experiment_name": "dreamplace_ibm12_seed0",
+  "module": "evaluation",
+  "method": "dreamplace",
+  "design_name": "ibm12",
+  "split": "train",
+  "seed": 0,
+  "hpwl": 265112.662000002,
+  "congestion_overflow": null,
+  "legality_violations": 0,
+  "runtime_seconds": 50.38338240000007,
+  "verification_status": "partial: legality+HPWL verified; congestion not measured (OpenROAD/tech LEF pending, D3)",
+  "model_variant": "dreamplace",
+  "sampling_steps": null,
+  "checkpoint_path": null,
+  "checkpoint_sha256": null,
+  "git_commit": "d3fcba62349290bdf194399912a27c51a0a7be9d",
+  "wandb_run_id": null,
+  "hardware": "WSL2 Ubuntu 22.04 CPU build",
+  "notes": "decision D14 training target"
+}

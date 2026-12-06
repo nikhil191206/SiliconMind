@@ -1,9 +1,9 @@
-# Single source of truth for seeds, splits, paths, and default hyperparameters.
-# TECHNICAL.md Section 5.2 — no module hardcodes any of these values independently.
+﻿# Single source of truth for seeds, splits, paths, and default hyperparameters.
+# TECHNICAL.md Section 5.2 â€” no module hardcodes any of these values independently.
 
 seeds:
   # Fixed project-wide random seeds (TECHNICAL.md Section 1.9.5). Never change
-  # these once experiments start — changing them invalidates prior comparisons.
+  # these once experiments start â€” changing them invalidates prior comparisons.
   project_seeds: [0, 1, 2, 3, 4]
   # Extra seeds for the headline comparisons (decision D12: pair across seeds x chips, >= 20 pairs per comparison,
   # headline runs on 10 seeds). Added to the project seeds, never replacing them.
@@ -27,7 +27,7 @@ paths:
 dataset_split:
   # Generalization train/held-out-chip split (TECHNICAL.md Section 1.9.4).
   # Filled 2026-09-21 once all 35 currently-real, currently-parseable designs
-  # were enumerated (data/processed/build_cache.py's output) — fixed here,
+  # were enumerated (data/processed/build_cache.py's output) â€” fixed here,
   # never redefined per-experiment. Split rule: held out on SIZE (the 2
   # largest real designs from each of the two standard-cell sources), which
   # tests generalization to bigger unseen chips specifically, a real and
@@ -83,7 +83,7 @@ dataset_split:
     - ariane
 
 schema_defaults:
-  # TECHNICAL.md Section 3.2 — frozen once encoder training starts.
+  # TECHNICAL.md Section 3.2 â€” frozen once encoder training starts.
   d_node: 256
   d_global: 512
 
@@ -142,7 +142,7 @@ generator_defaults:
     legality: 1.0
     wirelength: 1.0
     congestion: 1.0
-  # Formalizes modules/generator/NOTES.md's old §1.3: Section 4.B never
+  # Formalizes modules/generator/NOTES.md's old Â§1.3: Section 4.B never
   # pinned an optimizer for B the way Section 4.A does for the encoders,
   # so modules/generator/training.py's Trainer had been reusing this exact
   # Adam/1e-3/cosine convention as an unstated Python-level default. Same
