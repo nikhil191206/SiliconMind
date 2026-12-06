@@ -21,7 +21,7 @@ from shared.schemas.constraint import (
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 LABELED = REPO_ROOT / "data" / "labeled"
-CONFIG = yaml.safe_load((REPO_ROOT / "config" / "shared_config.yaml").read_text())
+CONFIG = yaml.safe_load((REPO_ROOT / "config" / "shared_config.yaml").read_text(encoding="utf-8"))
 
 # Upper bound for ids that must exist and lower bound for ids that must not (README.md, "Label conventions").
 VALID_ID_BELOW = {"ibm01": 12_000, "ibm02": 19_000, "ariane": 133}
@@ -30,7 +30,7 @@ EDGE_ID_BELOW = {"ibm01": 13_000, "ibm02": 19_000}
 
 
 def _load(name):
-    return [json.loads(line) for line in (LABELED / name).read_text().splitlines() if line.strip()]
+    return [json.loads(line) for line in (LABELED / name).read_text(encoding="utf-8").splitlines() if line.strip()]
 
 
 @pytest.fixture(scope="module")
@@ -161,13 +161,13 @@ def test_test_set_covers_the_required_phrasing_variety(test_rows):
 
 
 def test_test_set_matches_its_frozen_hash():
-    recorded = (LABELED / "constraint_pairs_test.sha256").read_text().split()[0]
+    recorded = (LABELED / "constraint_pairs_test.sha256").read_text(encoding="utf-8").split()[0]
     actual = hashlib.sha256((LABELED / "constraint_pairs_test.jsonl").read_bytes()).hexdigest()
     assert actual == recorded, (
         "constraint_pairs_test.jsonl changed after the freeze. If that was deliberate, record the old hash, the new "
         "hash, the reason and the date in data/labeled/README.md and update constraint_pairs_test.sha256."
     )
-    assert recorded in (LABELED / "README.md").read_text(), "README.md does not record the frozen hash"
+    assert recorded in (LABELED / "README.md").read_text(encoding="utf-8"), "README.md does not record the frozen hash"
 
 
 def test_labeled_files_are_tracked_by_git_not_ignored():

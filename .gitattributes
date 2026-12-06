@@ -1,0 +1,3 @@
+# Frozen labeled test set is hash-pinned: keep bytes identical on every OS (no CRLF conversion).
+data/labeled/* -text
+
